@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Color32, RichText, Ui};
 use static_triage::pe_resources;
-use static_triage::triage::{triage_path, FormatInfo, TriageReport};
+use static_triage::triage::{
+    triage_directory, triage_path, FormatInfo, TriageReport, TriageSummaryRow,
+};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -24,6 +26,7 @@ fn main() -> eframe::Result {
 #[derive(Default)]
 struct TriageApp {
     report: Option<TriageReport>,
+    folder_rows: Option<Vec<TriageSummaryRow>>,
     error: Option<String>,
     status: String,
     tab: Tab,
@@ -60,8 +63,35 @@ impl TriageApp {
         }
     }
 
+    fn open_folder(&mut self) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Dossier de samples (non exécutés)")
+            .pick_folder();
+        if let Some(path) = picked {
+            self.load_folder(path);
+        }
+    }
+
+    fn load_folder(&mut self, path: PathBuf) {
+        self.error = None;
+        self.report = None;
+        match triage_directory(&path, 6) {
+            Ok(rows) => {
+                let n = rows.len();
+                self.folder_rows = Some(rows);
+                self.status = format!("{} — {} fichier(s) trié(s)", path.display(), n);
+            }
+            Err(e) => {
+                self.folder_rows = None;
+                self.error = Some(format!("{}: {e}", path.display()));
+                self.status = "Échec du triage dossier.".into();
+            }
+        }
+    }
+
     fn load(&mut self, path: PathBuf) {
         self.error = None;
+        self.folder_rows = None;
         match triage_path(&path, 6) {
             Ok(report) => {
                 let n_res = report
@@ -121,11 +151,17 @@ impl TriageApp {
 
 impl eframe::App for TriageApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let folder_rows = self.folder_rows.clone();
+        let mut open_from_folder: Option<PathBuf> = None;
+
         egui::TopBottomPanel::top("bar").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui.button("Ouvrir un fichier…").clicked() {
                     self.open_file();
+                }
+                if ui.button("Ouvrir un dossier…").clicked() {
+                    self.open_folder();
                 }
                 if ui
                     .add_enabled(self.report.is_some(), egui::Button::new("Extraire les ressources PE…"))
@@ -166,6 +202,42 @@ impl eframe::App for TriageApp {
         });
 
         egui::CentralPanel::default().show(ctx, |ui| {
+            if let Some(rows) = folder_rows.as_ref() {
+                ui.heading("Triage dossier");
+                ui.label(format!("{} fichier(s) — double-clic pour ouvrir le détail", rows.len()));
+                ui.separator();
+                egui::ScrollArea::both().show(ui, |ui| {
+                    egui::Grid::new("dir")
+                        .striped(true)
+                        .num_columns(5)
+                        .show(ui, |ui| {
+                            ui.strong("Fichier");
+                            ui.strong("SHA-256");
+                            ui.strong("H");
+                            ui.strong("imphash");
+                            ui.strong("Pistes");
+                            ui.end_row();
+                            for row in rows {
+                                let name = std::path::Path::new(&row.path)
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| row.path.clone());
+                                let path = row.path.clone();
+                                let resp = ui.selectable_label(false, name);
+                                if resp.double_clicked() {
+                                    open_from_folder = Some(PathBuf::from(path));
+                                }
+                                ui.label(mono(&row.sha256));
+                                ui.label(format!("{:.2}", row.entropy));
+                                ui.label(row.imphash.as_deref().unwrap_or("—"));
+                                ui.label(row.pistes_count.to_string());
+                                ui.end_row();
+                            }
+                        });
+                });
+                return;
+            }
+
             if self.report.is_none() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
@@ -176,6 +248,9 @@ impl eframe::App for TriageApp {
                     ui.add_space(12.0);
                     if ui.button("Ouvrir un fichier…").clicked() {
                         self.open_file();
+                    }
+                    if ui.button("Ouvrir un dossier…").clicked() {
+                        self.open_folder();
                     }
                 });
                 return;
@@ -210,6 +285,10 @@ impl eframe::App for TriageApp {
                     Tab::Pistes => tab_pistes(ui, report),
                 });
         });
+
+        if let Some(path) = open_from_folder {
+            self.load(path);
+        }
     }
 }
 
@@ -236,10 +315,32 @@ fn summary_grid(ui: &mut Ui, report: &TriageReport) {
             );
             kv(ui, "MD5", &report.md5);
             kv(ui, "SHA-256", &report.sha256);
+            if let Some(ov) = &report.overlay {
+                if ov.size > 0 {
+                    kv(
+                        ui,
+                        "Overlay",
+                        &format!(
+                            "{} o @ {:#x}  H={:.2}",
+                            ov.size, ov.offset, ov.entropy
+                        ),
+                    );
+                }
+            }
             if let Some(fmt) = &report.format {
                 kv(ui, "Format", &format!("{}  entry {}", fmt.kind, fmt.entry));
                 if let Some(h) = &fmt.imphash {
                     kv(ui, "imphash", h);
+                }
+                if let Some(sec) = &fmt.pe_security {
+                    kv(
+                        ui,
+                        "PE flags",
+                        &format!(
+                            "ASLR={} NX={} CFG={} DLL={}",
+                            sec.aslr, sec.nx, sec.cfg, sec.coff_image_dll
+                        ),
+                    );
                 }
             }
         });
@@ -364,10 +465,30 @@ fn tab_resources(ui: &mut Ui, fmt: Option<&FormatInfo>) {
 }
 
 fn tab_strings(ui: &mut Ui, report: &TriageReport) {
-    ui.label(format!("{} chaîne(s) (plafond)", report.strings.len()));
+    classified_block(ui, "URLs", &report.classified.urls);
+    classified_block(ui, "IPs", &report.classified.ips);
+    classified_block(ui, "Chemins", &report.classified.paths);
+    classified_block(ui, "Mots-clés", &report.classified.keywords);
+    ui.add_space(8.0);
+    ui.separator();
+    ui.label(format!(
+        "Toutes les chaînes : {} (plafond)",
+        report.strings.len()
+    ));
     for s in &report.strings {
         ui.label(mono(s));
     }
+}
+
+fn classified_block(ui: &mut Ui, title: &str, items: &[String]) {
+    if items.is_empty() {
+        return;
+    }
+    ui.label(RichText::new(format!("{title} ({})", items.len())).strong());
+    for s in items {
+        ui.label(mono(s));
+    }
+    ui.add_space(4.0);
 }
 
 fn tab_pistes(ui: &mut Ui, report: &TriageReport) {

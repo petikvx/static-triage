@@ -5,7 +5,9 @@ use std::process;
 use static_triage::pe_resources;
 use static_triage::stats::{collect_files, count_paths, top_words};
 use static_triage::tour;
-use static_triage::triage::{print_report, triage_path};
+use static_triage::triage::{
+    print_directory_table, print_report, triage_directory, triage_path, write_directory_csv,
+};
 
 fn print_help() {
     eprintln!(
@@ -16,7 +18,7 @@ Le triage ne lance jamais le fichier : hashes, entropy, sections, imports, strin
 
 Usage:
   static-triage stats [--top N] <chemin>
-  static-triage triage [--json] [--min-str N] [--extract-rsrc DIR] <fichier>
+  static-triage triage [--json] [--csv] [--min-str N] [--extract-rsrc DIR] <fichier|dossier>
   static-triage --help
 
 Interface graphique :
@@ -37,6 +39,7 @@ enum Cmd {
     Triage {
         path: PathBuf,
         json: bool,
+        csv: bool,
         min_str: usize,
         extract_rsrc: Option<PathBuf>,
     },
@@ -85,6 +88,7 @@ fn parse_stats(args: &[String]) -> Result<Cmd, String> {
 
 fn parse_triage(args: &[String]) -> Result<Cmd, String> {
     let mut json = false;
+    let mut csv = false;
     let mut min_str = 6usize;
     let mut extract_rsrc = None;
     let mut path = None;
@@ -94,6 +98,10 @@ fn parse_triage(args: &[String]) -> Result<Cmd, String> {
             "--help" | "-h" => return Ok(Cmd::Help),
             "--json" => {
                 json = true;
+                i += 1;
+            }
+            "--csv" => {
+                csv = true;
                 i += 1;
             }
             "--min-str" => {
@@ -116,10 +124,11 @@ fn parse_triage(args: &[String]) -> Result<Cmd, String> {
             }
         }
     }
-    let path = path.ok_or("manque le fichier à trier")?;
+    let path = path.ok_or("manque le fichier ou dossier à trier")?;
     Ok(Cmd::Triage {
         path,
         json,
+        csv,
         min_str,
         extract_rsrc,
     })
@@ -152,13 +161,55 @@ fn run_stats(path: PathBuf, top: Option<usize>) -> i32 {
     0
 }
 
-fn run_triage(path: PathBuf, json: bool, min_str: usize, extract_rsrc: Option<PathBuf>) -> i32 {
+fn run_triage_dir(path: PathBuf, json: bool, csv: bool, min_str: usize) -> i32 {
+    match triage_directory(&path, min_str) {
+        Ok(rows) => {
+            if json {
+                match serde_json::to_string_pretty(&rows) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => {
+                        eprintln!("json: {e}");
+                        return 1;
+                    }
+                }
+            } else if csv {
+                if let Err(e) = write_directory_csv(&rows, &mut std::io::stdout()) {
+                    eprintln!("csv: {e}");
+                    return 1;
+                }
+            } else {
+                println!("dossier : {}", path.display());
+                print_directory_table(&rows);
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("triage dossier {}: {e}", path.display());
+            1
+        }
+    }
+}
+
+fn run_triage(
+    path: PathBuf,
+    json: bool,
+    csv: bool,
+    min_str: usize,
+    extract_rsrc: Option<PathBuf>,
+) -> i32 {
     if !path.exists() {
         eprintln!("introuvable: {}", path.display());
         return 1;
     }
     if path.is_dir() {
-        eprintln!("triage attend un fichier, pas un dossier: {}", path.display());
+        if extract_rsrc.is_some() {
+            eprintln!("--extract-rsrc ne s’applique pas à un dossier entier");
+            return 1;
+        }
+        return run_triage_dir(path, json, csv, min_str);
+    }
+    if csv {
+        eprintln!("--csv nécessite un dossier (utilise --json pour un fichier unique)");
         return 1;
     }
     match triage_path(&path, min_str) {
@@ -225,9 +276,10 @@ fn main() {
         Cmd::Triage {
             path,
             json,
+            csv,
             min_str,
             extract_rsrc,
-        } => run_triage(path, json, min_str, extract_rsrc),
+        } => run_triage(path, json, csv, min_str, extract_rsrc),
     };
     process::exit(code);
 }
