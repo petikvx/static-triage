@@ -1,0 +1,7 @@
+/target
+# Samples locaux — ne jamais pousser un binaire d’analyse
+/samples/
+*.exe
+*.dll
+*.bin
+572624ef90e22dcfae756a1d17005d4f61d16a0520b5ada2c993b1762f70015b

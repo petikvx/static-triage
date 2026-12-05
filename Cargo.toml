@@ -1,0 +1,26 @@
+[package]
+name = "static-triage"
+version = "0.1.0"
+edition = "2024"
+description = "Static PE/ELF triage: hashes, imphash, entropy, imports, resources. Never executes the file."
+default-run = "static-triage"
+
+[[bin]]
+name = "static-triage"
+path = "src/main.rs"
+
+[[bin]]
+name = "triage_gui"
+path = "src/bin/triage_gui.rs"
+
+[dependencies]
+eframe = "0.33"
+egui = "0.33"
+goblin = "0.10"
+md-5 = "0.10"
+rayon = "1.10"
+rfd = "0.15"
+scroll = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
